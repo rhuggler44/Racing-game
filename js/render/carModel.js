@@ -5,6 +5,7 @@
 // paint file (see PAINT_REGIONS). The player's car uses the uploaded iRacing
 // scheme; AI cars get a generated atlas with the same layout.
 import * as THREE from 'three';
+import { carKit, mapPaint, assemble } from './snsCar.js';
 
 const LEFT = 1, RIGHT = -1;
 const ATLAS = 2048;
@@ -2214,7 +2215,30 @@ function wheel(R, Ri, w, side, atlasMat, coverRect, rimColor) {
 
 // ---------------- assemble ----------------
 let _bodyGeo, _numGeo, _numGeoNoTail;
+// The Saturday Night Sprints car (js/render/snsCar.js) wearing this driver's paint.
+// The #44 wears its own Saturday Night Sprints paint; everyone else's livery is
+// laid onto the new body. If the model can't load, the original car stands in.
 export async function buildSprintCar(drv) {
+  let kit;
+  try { kit = await carKit(); } catch (e) { console.warn('car model did not load, using the simple car', e); return buildSimpleCar(drv); }
+  let paint, tint = null;
+  if (drv.raco) {
+    const img = await loadImg('assets/sns/car44.jpg');
+    paint = new THREE.Texture(img); paint.needsUpdate = true;
+  } else {
+    const liv = aiAtlas(drv);
+    const num = numberTexture(drv.number, liv.number, liv.numberOutline, liv.numberShadow, liv.numberDisc).image;
+    paint = new THREE.CanvasTexture(mapPaint(liv, PAINT_REGIONS, ATLAS, num, drv.isPlayer ? 2048 : 1024));
+    tint = { frame: liv.chassis, rim: liv.rimColor, helmet: liv.helmet };
+  }
+  paint.colorSpace = THREE.SRGBColorSpace; paint.flipY = false; paint.anisotropy = 8;
+  const car = assemble(kit, { paint, tint, hero: !!drv.isPlayer });
+  car.add(groundShadow());
+  return car;
+}
+
+// the car the game started with
+async function buildSimpleCar(drv) {
   const liv = drv.raco ? await playerAtlas() : aiAtlas(drv);
   const atlasMat = new THREE.MeshPhongMaterial({ map: atlasTexture(liv.canvas), side: THREE.DoubleSide, shininess: 90, specular: '#444444' });
 
@@ -2252,15 +2276,19 @@ export async function buildSprintCar(drv) {
 
   car.traverse((o) => { if (o.isMesh) o.castShadow = true; });
 
+  car.add(groundShadow());
+
+  car.userData = { wheels, steerL: fl, steerR: fr, helmet: interior.helmet, shoulders: interior.torso, body };
+  return car;
+}
+
+function groundShadow() {
   const sh = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 4.3), shadowMat());
   sh.rotation.x = -Math.PI / 2;
   sh.position.y = 0.03;
   sh.renderOrder = 1;
   sh.castShadow = false;
-  car.add(sh);
-
-  car.userData = { wheels, steerL: fl, steerR: fr, helmet: interior.helmet, shoulders: interior.torso, body };
-  return car;
+  return sh;
 }
 
 let _shadowMat;
@@ -2282,4 +2310,5 @@ export function poseCar(car, steer, wheelSpinRear, wheelSpinFront) {
   u.wheels.fr.rotation.x = wheelSpinFront;
   u.wheels.rl.rotation.x = wheelSpinRear;
   u.wheels.rr.rotation.x = wheelSpinRear * 0.95;
+  if (u.steerWheel) u.steerWheel.rotation.z = steer * 3;
 }

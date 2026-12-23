@@ -18,13 +18,19 @@ function rng(seed) { let s = seed >>> 0; return () => ((s = (s * 1664525 + 10139
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 
 export class TrackScene {
-  constructor(track, surface, quality = 'high') {
+  constructor(track, surface, quality = 'high', kit = null) {
     this.track = track; this.surface = surface; this.quality = quality;
     this.group = new THREE.Group();
     this.NS = 480;
     this.M = 34;
     this.nightOnly = [];
     this.walled = track.def.layout === 'walled';
+    this._build(kit);
+    this.surfaceVersion = -1;
+    this.updateSurface(true);
+  }
+  // snsTrack.js swaps this list for the Saturday Night Sprints speedway
+  _build() {
     this._buildSky();
     this._buildSurface();
     this._buildInside();
@@ -36,8 +42,6 @@ export class TrackScene {
     this._buildTrees();
     this._buildFlagstand();
     this._buildTireMarkers();
-    this.surfaceVersion = -1;
-    this.updateSurface(true);
   }
 
   // generic ribbon along the track: columns at lateral offsets ds, colors from colorFn
@@ -87,6 +91,12 @@ export class TrackScene {
     geo.setIndex(idx);
     this.surfGeo = geo;
 
+    this.surfMesh = new THREE.Mesh(geo, this._surfaceMaterial());
+    this.surfMesh.receiveShadow = true;
+    this.group.add(this.surfMesh);
+  }
+
+  _surfaceMaterial() {
     this.dirtCanvas = canvas(2048, 64);
     this.dirtTex = new THREE.CanvasTexture(this.dirtCanvas);
     this.dirtTex.colorSpace = THREE.SRGBColorSpace;
@@ -104,9 +114,7 @@ export class TrackScene {
         .replace('#include <common>', '#include <common>\nuniform sampler2D detailMap;\nvarying vec2 vDUv;')
         .replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.rgb *= 0.6 + 0.55 * texture2D(detailMap, vDUv).r;');
     };
-    this.surfMesh = new THREE.Mesh(geo, mat);
-    this.surfMesh.receiveShadow = true;
-    this.group.add(this.surfMesh);
+    return mat;
   }
 
   _detailTex() {
@@ -893,9 +901,11 @@ export class TrackScene {
     this.setTime('night');
   }
 
+  _skyColors(day) { return day ? ['#1f6fd6', '#bcd9f5'] : ['#04060f', '#1b2340']; }
   setTime(mode) {
     const day = mode === 'day';
-    const top = new THREE.Color(day ? '#1f6fd6' : '#04060f'), hor = new THREE.Color(day ? '#bcd9f5' : '#1b2340'), c = new THREE.Color();
+    const [skyTop, skyLow] = this._skyColors(day);
+    const top = new THREE.Color(skyTop), hor = new THREE.Color(skyLow), c = new THREE.Color();
     const p = this.skyGeo.attributes.position, col = this.skyGeo.attributes.color;
     for (let i = 0; i < p.count; i++) {
       const y = Math.max(0, p.getY(i) / 1400);

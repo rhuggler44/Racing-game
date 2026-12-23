@@ -5,13 +5,15 @@ import { RaceNight } from './night.js';
 import { DRIVERS, PLAYER, HUGGLER44 } from './drivers.js';
 import { Input } from './input.js';
 import { Sound } from './audio.js';
-import { TrackScene } from './render/scene.js';
+import { makeTrackScene } from './render/snsTrack.js';
 import { buildSprintCar, poseCar } from './render/carModel.js';
+import { lodCar } from './render/snsCar.js';
 import { Dust } from './render/effects.js';
 import { Recorder, Reel, tvCameras } from './replay.js';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
 
 // ---------------- settings ----------------
 const DEFAULTS = {
@@ -52,9 +54,36 @@ sun.shadow.normalBias = 0.02;
 const sunOffset = new THREE.Vector3(40, 120, 30);
 const ambient = new THREE.AmbientLight('#ffffff', 0.25);
 scene.add(ambient);
+// what shiny parts of the cars reflect: a simple sky over dirt, with the light towers at night
+const envs = {};
+function environment(day) {
+  if (envs[day]) return envs[day];
+  const s = new THREE.Scene(), g = new THREE.SphereGeometry(50, 32, 20), p = g.attributes.position, col = [], c = new THREE.Color();
+  const top = new THREE.Color(day ? '#5f8fcf' : '#05070f'), low = new THREE.Color(day ? '#dfe8ee' : '#232a40'), dirt = new THREE.Color(day ? '#6b4a33' : '#2e1f16');
+  for (let i = 0; i < p.count; i++) { const y = p.getY(i) / 50; if (y < -0.02) c.copy(dirt); else c.copy(low).lerp(top, Math.pow(Math.max(0, y), 0.6)); col.push(c.r, c.g, c.b); }
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  s.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide })));
+  const lamp = (x, y, z, r, k) => { const m = new THREE.Mesh(new THREE.SphereGeometry(r, 12, 8), new THREE.MeshBasicMaterial({ color: new THREE.Color(k, k * 0.95, k * 0.85) })); m.position.set(x, y, z); s.add(m); };
+  if (day) lamp(-20, 28, 32, 4, 18); else for (let i = 0; i < 6; i++) { const a = i * 1.047 + 0.3; lamp(Math.cos(a) * 40, 20, Math.sin(a) * 40, 2.6, 30); }
+  const gen = new THREE.PMREMGenerator(renderer);
+  envs[day] = gen.fromScene(s, 0.02).texture;
+  gen.dispose();
+  return envs[day];
+}
 function applyTime() {
+  if (!trackScene) return;
   const day = settings.time === 'day';
   trackScene.setTime(settings.time);
+  scene.environment = environment(day);
+  scene.environmentIntensity = day ? 0.7 : 0.6;
+  const k = trackScene.look && trackScene.look(day);
+  if (k) { // Lincoln Park: the Saturday Night Sprints light
+    scene.background.set(k.bg); scene.fog.color.set(k.fog); scene.fog.near = k.near; scene.fog.far = k.far;
+    hemi.color.set(k.hemi[0]); hemi.groundColor.set(k.hemi[1]); hemi.intensity = k.hemi[2];
+    sun.color.set(k.sun[0]); sun.intensity = k.sun[1]; sunOffset.set(...k.sunAt); ambient.intensity = k.ambient;
+    renderer.toneMapping = THREE.AgXToneMapping; renderer.toneMappingExposure = k.exposure;
+    return;
+  }
   scene.background.set(day ? '#9cc4ea' : '#070a14');
   scene.fog.color.set(day ? '#b9d3ea' : '#0b0f1c');
   scene.fog.near = day ? 220 : 140; scene.fog.far = day ? 1100 : 650;
@@ -63,10 +92,22 @@ function applyTime() {
   ambient.intensity = day ? 0.35 : 0.25;
 }
 
+let sharp = 1; // drops a little if the phone can't keep up (see keepUp)
 function applyQuality() {
   const dpr = window.devicePixelRatio || 1;
   sun.castShadow = settings.quality !== 'low';
-  renderer.setPixelRatio(settings.quality === 'low' ? Math.min(dpr, 1.25) : Math.min(dpr, 2));
+  renderer.setPixelRatio((settings.quality === 'low' ? Math.min(dpr, 1.25) : Math.min(dpr, 2)) * sharp);
+}
+// a slow phone draws fewer pixels instead of dropping frames
+const pace = { t: 0, n: 0, was: 0, done: false };
+function keepUp(ms) {
+  if (pace.done || ms > 250) return; // just came back from another app, or loading
+  pace.t += ms; pace.n++;
+  if (pace.t < 2500) return;
+  const avg = pace.t / pace.n; pace.t = pace.n = 0;
+  if (pace.was && avg > pace.was * 0.94) { // that didn't help (low power mode caps the frame rate): put it back
+    sharp /= 0.85; pace.done = true; resize();
+  } else if (avg > 21 && sharp > 0.6) { pace.was = avg; sharp *= 0.85; resize(); } else pace.was = 0;
 }
 function resize() {
   applyQuality();
@@ -92,9 +133,8 @@ const recordText = TRACK_DEF.recordLap ? `Track record ${TRACK_DEF.recordLap.toF
   $('loading-title').textContent = `Loading ${TRACK_DEF.name}…`;
 }
 const surface = new Surface(track, settings.prep);
-const trackScene = new TrackScene(track, surface, settings.quality);
-scene.add(trackScene.group);
-applyTime();
+let trackScene = null; // the scenery loads while the menu is already up
+const trackReady = makeTrackScene(track, surface, settings.quality).then((t) => { trackScene = t; scene.add(t.group); applyTime(); });
 const dust = new Dust(settings.quality === 'low' ? 500 : 900);
 scene.add(dust.points);
 
@@ -146,7 +186,8 @@ function placeCar(mesh, x, z, heading, s, d, roll = 0) {
   const W = track.W;
   const onTrack = d > -W / 2 && d < W / 2 + 0.5;
   const sm = track.sample(s, _sm);
-  const b = onTrack ? sm.bank : 0;
+  const out = d - W / 2, slope = out > 0 && trackScene.groundY; // off the outside: lean with the ground
+  const b = slope ? lerp(sm.bank, Math.atan2(trackScene.groundY(s, d + 0.9) - groundAt(s, d - 0.9), 1.8), Math.min(1, out)) : onTrack ? sm.bank : 0;
   _up.set(-sm.nx * Math.sin(b), Math.cos(b), -sm.nz * Math.sin(b)).normalize();
   _f.set(Math.cos(heading), 0, Math.sin(heading));
   _l.crossVectors(_up, _f).normalize();
@@ -154,7 +195,12 @@ function placeCar(mesh, x, z, heading, s, d, roll = 0) {
   if (roll) { _up.applyAxisAngle(_f, roll); _l.crossVectors(_up, _f).normalize(); }
   _m.makeBasis(_l, _up, _f);
   mesh.quaternion.setFromRotationMatrix(_m);
-  mesh.position.set(x, track.height(s, Math.min(d, W / 2), surface), z);
+  mesh.position.set(x, groundAt(s, d), z);
+}
+// where a car sits: on the racing surface, or on the drawn ground once it's off the outside edge
+function groundAt(s, d) {
+  const W2 = track.W / 2;
+  return d > W2 && trackScene.groundY ? trackScene.groundY(s, d) : track.height(s, Math.min(d, W2), surface);
 }
 
 // ---------------- session control ----------------
@@ -168,7 +214,7 @@ async function startSession(mode, ev = null) {
   if (!ev || ev.kind === 'qual') surface.setPrep(prep); // a night keeps one surface all night
   const { me, field } = chosen();
   const drivers = ev && ev.grid ? ev.grid.filter((e) => !e.isPlayer).map((e) => e.driver) : isRace ? field.slice(0, settings.field - 1) : [];
-  await ensureCars(drivers);
+  await Promise.all([ensureCars(drivers), trackReady]);
   session = new Session({
     track, surface, mode, laps: ev ? ev.laps : settings.laps, fieldSize: settings.field, difficulty: settings.difficulty,
     startPos: settings.startPos, drivers: field, player: me, assists: settings.assists, handling: settings.handling,
@@ -265,7 +311,7 @@ function initSegs() {
         settings[key] = pv; saveSettings(); segRefreshers.forEach((f) => f());
         if (key === 'volume') { sound.setVolume(pv); if (pv > 0 && state !== 'menu') sound.start(); }
         if (key === 'soundMode') sound.setMode(pv);
-        if (key === 'quality') resize();
+        if (key === 'quality') { sharp = 1; Object.assign(pace, { t: 0, n: 0, was: 0, done: false }); resize(); }
         if (key === 'prep') $('prep-desc').textContent = PREPS[pv].desc;
         if (key === 'hotPrep') refreshMenu();
         if (key === 'track') { $('loading-title').textContent = 'Loading track…'; show('loading'); setTimeout(() => location.reload(), 50); }
@@ -561,11 +607,12 @@ function updateCamera(dt) {
   const car = session.car, mesh = playerMesh;
   if (camMode === 'cockpit') {
     mesh.updateMatrixWorld();
-    _v.set(0, 1.22, -0.3); mesh.localToWorld(_v); // low, right behind the hood bubble
+    if (mesh.userData.sns) _v.set(0, 1.235, -0.66); else _v.set(0, 1.22, -0.3); // the driver's eyes
+    mesh.localToWorld(_v);
     const shake = Math.min(1, car.speed / 40) * 0.012;
     _v.y += (Math.random() - 0.5) * shake;
     camera.position.copy(_v);
-    _tgt.set(0, 1.0, 12); mesh.localToWorld(_tgt);
+    _tgt.set(0, mesh.userData.sns ? 0.8 : 1.0, 12); mesh.localToWorld(_tgt);
     camera.lookAt(_tgt);
     return;
   }
@@ -594,6 +641,7 @@ let last = performance.now(), stuckT = 0, offT = 0, attractT = 0;
 function frame(now) {
   requestAnimationFrame(frame);
   let dt = (now - last) / 1000; last = now;
+  if ((session && !paused) || reel) keepUp(dt * 1000);
   dt = Math.min(dt, 1 / 20);
   if (reel) {
     reel.update(dt);
@@ -611,6 +659,8 @@ function frame(now) {
     attract(dt);
   }
   dust.update(paused && !reel ? 0 : dt);
+  if (playerMesh) lodCar(playerMesh, camera);
+  for (const m of aiMeshes.values()) if (m.visible) lodCar(m, camera);
   if (!window.__norender) renderer.render(scene, camera); // debug: run the sim without drawing
 }
 
@@ -639,7 +689,7 @@ function renderSession(dt) {
     const dd = car.d + k * 9;
     const px = car.x + sm2.nx * k * 9, pz = car.z + sm2.nz * k * 9;
     placeCar(playerMesh, px, pz, car.th + k * 1.5, car.s, dd, k * Math.PI * 4);
-    playerMesh.position.y = track.height(car.s, dd) + 1.0 + Math.abs(Math.sin(k * Math.PI * 4)) * 0.8;
+    playerMesh.position.y = (trackScene.groundY && dd > track.W / 2 ? trackScene.groundY(car.s, dd) : track.height(car.s, dd)) + 1.0 + Math.abs(Math.sin(k * Math.PI * 4)) * 0.8;
   } else {
     placeCar(playerMesh, car.x, car.z, car.th, car.s, car.d, roll);
     if (car.flipped) playerMesh.position.y += Math.sin(Math.min(ud.flipT / 1.4, 1) * Math.PI) * 2.6 + (ud.flipT > 1.4 ? 1.1 : 0);
@@ -778,8 +828,8 @@ show('menu');
 refreshMenu();
 requestAnimationFrame(frame);
 // build the player's car early so the first start is quick
-ensureCars([]).then(() => {
+Promise.all([ensureCars([]), trackReady]).then(() => {
   // park it on the front stretch for the menu backdrop
   placeCar(playerMesh, track.x[0], track.z[0], 0, 0, -3);
 });
-window.__lps = { renderer, sound, aiMeshes, track, surface, get session() { return session; }, settings, startSession, setCam, get night() { return night; }, get reel() { return reel; } };
+window.__lps = { renderer, scene, camera, THREE, get trackScene() { return trackScene; }, sound, aiMeshes, track, surface, get session() { return session; }, settings, startSession, setCam, get night() { return night; }, get reel() { return reel; } };
