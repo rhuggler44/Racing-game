@@ -42,7 +42,8 @@ Best hot laps are saved separately for each track.
   - *Dry Slick:* throttle control wins.
 - **Lincoln Park layout, modeled on photos of the track:** a wall on the front stretch only, no wall in turns 1-2 (jump the cushion and you go over the bank), a backstretch wall set back off the track, flat runoff out to the pits in turns 3-4, and a clay berm ringing the infield. Night or day.
 - **Driver select** (main menu): drive any of the real cars. When you're not in the #44, Ryan Huggler's #44 races against you.
-- Your **#44 RACO Marketing** car. The iRacing paint file (`assets/paint/raco-44-iracing-scheme.jpg`) is mapped panel by panel onto the car (see `PAINT_REGIONS` in `js/render/carModel.js`), with a gold chassis and cage, painted left-side mud covers and the HUGGLER name plate.
+- **The Saturday Night Sprints look:** the car (both tracks) and Lincoln Park itself are the Blender models from the PC game *Saturday Night Sprints*, cut down for phones. Only the looks came over: handling, lap times and the racing surface are this game's own. The real speedway is a tighter oval than the one here, so its walls, stands, signs and woods are moved out to fit around this game's track.
+- Your **#44 RACO Marketing** car in its white 44H Saturday Night Sprints paint (`assets/sns/car44.jpg`). Every other driver keeps their own paint, laid onto the same car.
 - Real Indiana drivers' cars (painted from photos) plus a few placeholder drivers, in `js/drivers.js`. Liveries are in `CUSTOM_LIVERIES` in `js/render/carModel.js`.
 
 ## Project layout
@@ -54,6 +55,9 @@ Best hot laps are saved separately for each track.
 | `js/session.js` | Hot laps, qualifying and race flow: pace lap, flags, positions, contact |
 | `js/night.js` | Race Night: qualifying, heats, A-Main lineup |
 | `js/render/` | three.js track scene, car model/livery, dust and roost |
+| `js/render/snsCar.js`, `js/render/snsTrack.js` | The Saturday Night Sprints car and Lincoln Park. If their files can't load, the game falls back to the simple car and track |
+| `assets/sns/` | Those models and textures (about 3.5 MB) |
+| `tools/sns/` | How the models are made from the PC game's files: `node build-car.mjs` and `node build-venue.mjs` (usage at the top of each; needs `@gltf-transform/core`, `extensions`, `functions` and `meshoptimizer` from npm). Rebuild the venue if Lincoln Park's shape in `js/track.js` ever changes |
 | `js/input.js`, `js/audio.js` | Tilt/touch controls, synthesized 410 engine sound |
 | `tools/*.mjs` | Headless tuning tests (`node tools/sim-test.mjs`, `node tools/race-test.mjs [eldora]`, `node tools/night-test.mjs [eldora]`, `node tools/contact-test.mjs`, `node tools/rejoin-test.mjs` for getting back on the track) |
 
